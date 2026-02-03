@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Private Chat App</title>
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        body { font-family: sans-serif; background: #121212; color: white; display: flex; justify-content: center; padding: 50px; }
+        .box { background: #1e1e1e; padding: 20px; border-radius: 10px; width: 300px; margin: 10px; }
+        input { width: 90%; margin-bottom: 10px; padding: 10px; }
+        button { width: 100%; padding: 10px; cursor: pointer; background: #007bff; color: white; border: none; margin-bottom: 10px; }
+        .hidden { display: none; }
+        .request-item, .friend-item { display: flex; justify-content: space-between; align-items: center; padding: 5px 0; }
+        a { color: #4da6ff; cursor: pointer; }
+        #chat-window { border: 1px solid #ccc; height: 200px; padding: 10px; overflow-y: scroll; margin-bottom: 10px; }
+        .message-from { text-align: left; background: #4a4a4a; padding: 5px; margin-bottom: 5px; }
+        .message-my { text-align: right; background: #007bff; padding: 5px; margin-bottom: 5px; }
+    </style>
+</head>
+<body>
+    
+    <!-- REGISTRACE -->
+    <div class="box" id="view-register">
+        <h2>Registrace</h2>
+        <input type="text" id="reg-user" placeholder="Jméno">
+        <input type="password" id="reg-pass" placeholder="Heslo">
+        <button onclick="register()">Vytvořit účet</button>
+        <p>Máš už účet? <a onclick="showLogin()">Přihlásit se</a></p>
+        <p id="reg-info"></p>
+    </div>
+
+    <!-- PŘIHLÁŠENÍ -->
+    <div class="box hidden" id="view-login">
+        <h2>Přihlášení</h2>
+        <input type="text" id="login-code" placeholder="Tvůj unikátní kód">
+        <button onclick="login()">Přihlásit se</button>
+        <p>Nemáš účet? <a onclick="showRegister()">Registrovat se</a></p>
+        <p id="login-info"></p>
+    </div>
+
+    <!-- CHAT ROZHRANÍ -->
+    <div class="box hidden" id="view-chat" style="width: 400px;">
+        <h2 id="welcome-user">Vítej!</h2>
+        <p>Tvůj kód: <strong id="my-code-display"></strong></p>
+        
+        <div id="friends-list">
+            <h3>Přátelé:</h3>
+            <div id="friend-items"></div>
+            <h3>Žádosti o chat:</h3>
+            <div id="request-list"></div>
+        </div>
+
+        <div id="active-chat" class="hidden">
+            <button onclick="closeChat()">Zavřít chat</button>
+            <h3 id="chat-partner">Chat s:</h3>
+            <div id="chat-window"></div>
+            <input type="text" id="chat-message-input" placeholder="Napiš zprávu..." onkeydown="if(event.key === 'Enter') sendMessage()">
+            <button onclick="sendMessage()">Odeslat</button>
+        </div>
+        
+        <h3>Přidat kontakt</h3>
+        <input type="text" id="search-code" placeholder="Kód kamaráda">
+        <button onclick="sendRequest()">Odeslat žádost</button>
+        <p id="search-info"></p>
+        
+        <hr>
+        <button onclick="logout()">Odhlásit se</button>
+    </div>
+
+
+    <script>
+        let currentUserCode = null;
+        let activeChatPartnerCode = null;
+        const socket = io(); 
+
+        socket.on('connect', () => console.log('Připojeno k Socket.io serveru.'));
+        socket.on('receive-message', ({ fromCode, message }) => {
+            if (activeChatPartnerCode === fromCode) {
+                displayMessage(message, 'from');
+            } else { alert(`Nová zpráva od ${fromCode}: ${message}`); }
+        });
+
+        function showRegister() {
+            document.getElementById('view-register').classList.remove('hidden');
+            document.getElementById('view-login').classList.add('hidden');
+            document.getElementById('view-chat').classList.add('hidden');
+        }
+        function showLogin() {
+            document.getElementById('view-register').classList.add('hidden');
+            document.getElementById('view-login').classList.remove('hidden');
+            document.getElementById('view-chat').classList.add('hidden');
+        }
+        function showChat(username, code) {
+            currentUserCode = code;
+            document.getElementById('welcome-user').innerText = `Vítej, ${username}!`;
+            document.getElementById('my-code-display').innerText = code;
+            document.getElementById('view-chat').classList.remove('hidden');
+            socket.emit('user-connected', currentUserCode); 
+            fetchStatus();
+        }
+        function logout() {
+            currentUserCode = null;
+            showLogin();
+        }
+
+        // --- Opravené asynchronní funkce ---
+        async function register() {
+            const username = document.getElementById('reg-user').value;
+            const password = document.getElementById('reg-pass').value;
+            const res = await fetch('/api/register', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ username, password })
+            });
+            const data = await res.json();
+            document.getElementById('reg-info').innerHTML = 
+                `Tady toto je tvůj unikátní kód: <strong>${data.userCode}</strong>. Zapamatuj si ho nebo zkopíruj a ulož.`;
+        }
+
+        async function login() {
+            const code = document.getElementById('login-code').value;
+            const res = await fetch('/api/login', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ code })
+            });
+            const data = await res.json();
+            if (data.success) {
+                showChat(data.username, data.userCode);
+            } else {
+                document.getElementById('login-info').innerText = data.message;
+            }
+        }
+        
+        async function sendRequest() {
+            const searchCode = document.getElementById('search-code').value;
+            const res = await fetch('/api/request-chat', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ fromCode: currentUserCode, toCode: searchCode })
+            });
+            const data = await res.json();
+            document.getElementById('search-info').innerText = data.message;
+            fetchStatus();
+        }
+
+        async function fetchStatus() {
+            const res = await fetch('/api/get-status', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ myCode: currentUserCode })
+            });
+            const data = await res.json();
+            
+            const requestList = document.getElementById('request-list');
+            requestList.innerHTML = '';
+            data.requests.forEach(code => {
+                const item = document.createElement('div');
+                item.classList.add('request-item');
+                item.innerHTML = `<span>Žádost od: ${code}</span> <div> <button onclick="acceptRequest('${code}')">Přijmout</button> <button onclick="denyRequest('${code}')">Odmítnout</button> </div>`;
+                requestList.appendChild(item);
+            });
+            
+            const friendList = document.getElementById('friend-items');
+            friendList.innerHTML = '';
+            data.friends.forEach(friend => {
+                const item = document.createElement('div');
+                item.classList.add('friend-item');
+                item.innerHTML = `<span>${friend.username} (${friend.code})</span> <button onclick="openChat('${friend.code}', '${friend.username}')">Chat</button>`;
+                friendList.appendChild(item);
+            });
+        }
+
+        async function acceptRequest(friendCode) {
+            await fetch('/api/accept-chat', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ myCode: currentUserCode, friendCode })
+            });
+            alert("Přítel přidán!");
+            fetchStatus();
+        }
+        
+        // Funkce denyRequest byla přidána na backend v minulé zprávě
+        async function denyRequest(friendCode) {
+             await fetch('/api/deny-chat', { 
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ myCode: currentUserCode, friendCode })
+            });
+            alert("Žádost odmítnuta.");
+            fetchStatus();
+        }
+
+
+        function openChat(friendCode, friendName) {
+            activeChatPartnerCode = friendCode;
+            document.getElementById('chat-partner').innerText = `Chat s: ${friendName}`;
+            document.getElementById('friends-list').classList.add('hidden');
+            document.getElementById('active-chat').classList.remove('hidden');
+            document.getElementById('chat-window').innerHTML = '';
+        }
+
+        function closeChat() {
+            activeChatPartnerCode = null;
+            document.getElementById('friends-list').classList.remove('hidden');
+            document.getElementById('active-chat').classList.add('hidden');
+        }
+
+        function sendMessage() {
+            const input = document.getElementById('chat-message-input');
+            const message = input.value.trim();
+            if (message && activeChatPartnerCode) {
+                socket.emit('chat-message', { 
+                    fromCode: currentUserCode, 
+                    toCode: activeChatPartnerCode, 
+                    message: message 
+                });
+                displayMessage(message, 'my');
+                input.value = '';
+            }
+        }
+
+        function displayMessage(message, type) {
+            const chatWindow = document.getElementById('chat-window');
+            const msgElement = document.createElement('div');
+            msgElement.classList.add(type === 'my' ? 'message-my' : 'message-from');
+            msgElement.innerText = message;
+            chatWindow.appendChild(msgElement);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+    </script>
+</body>
+</html>
